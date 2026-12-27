@@ -5,6 +5,7 @@ function on_script_startup {
 	STORE=http://dummy.example.org/sparql
 	STORE_TYPE=testdriver
 	sd_include sparql
+	sd_include testdriver
 }
 
 on_script_startup
@@ -59,6 +60,61 @@ function test_sid {
 
 @test "sd_sparql_query sid management" {
 	test_sid sd_sparql_query "STATEMENT"
+}
+
+@test "sd_sparql_query extracts the ASK result" {
+	function sd_testdriver_stub {
+		[[ "$#" -eq 2 ]] || return 0
+		cat "$result_file"
+	}
+
+	local result_file="tests/data/ask-true.xml"
+	run sd_sparql_query -o boolean
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == "true" ]]
+
+	result_file="tests/data/ask-false.xml"
+	run sd_sparql_query -o boolean
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == "false" ]]
+}
+
+@test "sd_sparql_query tests ASK and SELECT results" {
+	function sd_testdriver_stub {
+		[[ "$#" -eq 2 ]] || return 0
+		cat "$result_file"
+	}
+
+	local result_file="tests/data/ask-true.xml"
+	run sd_sparql_query -o test
+	[[ "$status" -eq 0 ]]
+
+	result_file="tests/data/ask-false.xml"
+	run sd_sparql_query -o test
+	[[ "$status" -eq 1 ]]
+
+	result_file="tests/data/empty-select.xml"
+	run sd_sparql_query -o test
+	[[ "$status" -eq 0 ]]
+
+	result_file="tests/data/not-empty-select.xml"
+	run sd_sparql_query -o test
+	[[ "$status" -eq 1 ]]
+}
+
+@test "sd_sparql_query extracts the first CSV row and field" {
+	function sd_testdriver_stub {
+		[[ "$#" -eq 2 ]] || return 0
+		printf 's,p\r\nfirst,second\r\nthird,fourth\r\n'
+	}
+
+	run sd_sparql_query -o csv-1
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == "first,second" ]]
+
+	run sd_sparql_query -o csv-f1
+	[[ "$status" -eq 0 ]]
+	[[ "$output" == "first" ]]
 }
 
 

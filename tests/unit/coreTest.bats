@@ -57,7 +57,20 @@ function teardown {
 }
 
 
-########## Test sd_error 
+@test "core sd_log truncates a long log file" {
+	local log_file="$BATS_TEST_TMPDIR/log.txt"
+	local payload
+	printf -v payload '%01025d' 1
+	printf '%s\n' "$payload" > "$log_file"
+
+	SD_LOG_PRIORITY=7
+	run sd_log -p ERROR -f "$log_file" "long log file"
+	[[ "$status" -eq 0 ]]
+	[[ "${lines[1]}" == "${payload:0:1024}...see more info at $log_file (size=1026 bytes)" ]]
+}
+
+
+########## Test sd_error
 
 @test "core sd_error" {
 	SD_LOG_PRIORITY=7
