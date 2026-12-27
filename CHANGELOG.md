@@ -1,5 +1,5 @@
 # Changelog
 
-Le release pubblicate costituiscono la fonte unica e ufficiale delle modifiche del progetto.
+The GitHub Releases archive is the single source of truth for this project's release history and changes.
 
-Consulta l'[archivio delle release su GitHub](https://github.com/linkeddatacenter/sdaas-ce/releases) per trovare versioni, note di rilascio, data di pubblicazione e asset disponibili.
+For release notes, version information, publication dates, and available assets, see the [GitHub Releases archive](https://github.com/linkeddatacenter/sdaas-ce/releases). This file intentionally does not duplicate release information.
