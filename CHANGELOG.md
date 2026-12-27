@@ -4,6 +4,45 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [unreleased]
 
+## [4.2.1]
+
+### Fixed
+
+- issue #28: added the missing return value in `sd_include`
+- issue #29: removed an unused variable from the Dockerfile
+
+### Changed
+
+- aligned with the latest available Ubuntu 24.04 image
+
+## [4.2.0]
+
+### Added
+
+- Ubuntu 24.04 as the base image
+
+### Fixed
+
+- issue #27: resolved problems with ARM64 cross-compilation
+
+## [4.1.2]
+
+### Fixed
+
+- issue #26: preserved newlines in `sd_sparql_query` and `sd_sparql_update`
+- published Docker images for ARMv8 and AMD64
+
+## [4.1.1]
+
+### Fixed
+
+- issue #25: piped commands now return errors
+
+## [4.1.0]
+
+### Added
+
+- `sd_error` and ARM architecture support
 
 ## [4.0.0]
 
@@ -240,14 +279,19 @@ aligned with SDaaS [2.1.0]
 First release, aligned with SDaaS [2.0.3] (Talete)
 
 
-[Unreleased]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.0.0...HEAD
+[Unreleased]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.2.1...HEAD
+[4.2.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.2.0...4.2.1
+[4.2.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.1.2...4.2.0
+[4.1.2]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.1.1...4.1.2
+[4.1.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.1.0...4.1.1
+[4.1.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/4.0.0...4.1.0
 [4.0.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.3.1...4.0.0
-[3.3.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.3.1...3.3.0
-[3.3.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.3.0...3.2.2
-[3.2.2]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.2...3.1.1
-[3.2.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.1...3.1.0
-[3.2.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.0...3.1.0
-[3.1.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.1.0...3.0.0
+[3.3.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.3.0...3.3.1
+[3.3.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.2...3.3.0
+[3.2.2]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.1...3.2.2
+[3.2.1]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.2.0...3.2.1
+[3.2.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.1.0...3.2.0
+[3.1.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/3.0.0...3.1.0
 [3.0.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/2.5.0...3.0.0
 [2.5.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/2.4.0...2.5.0
 [2.4.0]:  https://github.com/linkeddatacenter/sdaas-ce/compare/2.3.2...2.4.0
