@@ -3,7 +3,7 @@
 ## Environment
 
 The supported development environment is Docker Compose. The CLI image is
-based on Ubuntu 24.04. `MODE` defaults to `test`, which installs Bats in the
+based on Ubuntu 26.04. `MODE` defaults to `test`, which installs Bats in the
 image; use `MODE=prod` to build without test support. The CLI container mounts
 the repository at `/workspace`.
 
