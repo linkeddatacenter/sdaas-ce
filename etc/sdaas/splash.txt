@@ -4,10 +4,10 @@
 	 ___) | |_| | (_| | (_| |___) |
 	|____/|____/ \__,_|\__,_|____/ 
 
-	Smart Data as a Service platform - Pitagora
+	Smart Data as a Service platform - Eraclito
 	$SDAAS_APPLICATION_ID $SDAAS_VERSION connected to ${STORE} (${STORE_TYPE})
 	Agent ID: $AGENT_ID
 
-	Copyright (C) 2018-2024 LinkedData.Center
+	Copyright (C) 2018-2027 LinkedData.Center
 	more info at $SDAAS_REFERENCE_DOC
 

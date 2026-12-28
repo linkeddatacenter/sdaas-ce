@@ -1,0 +1,52 @@
+if [[ -n ${__module_activity+x} ]]; then return ; else __module_activity=1 ; fi
+##
+# Copyright (C) 2024 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
+
+################################################################################
+# module functions definition
+################################################################################
+
+_sd_activity_validate() {
+	local command="$1"
+	shift
+	if (( $# != 1 )); then
+		sd_log -p ERROR "Usage: sd activity $command ACTIVITY_IRI"
+		return 1
+	fi
+
+	local activity_id="$1"
+	# Use the same SPARQL IRIREF constraints as sd_driver_load.
+	sd_validate activity_id '^(http|https|ftp|file|urn):[^<>"{}|^`\\[:space:][:cntrl:]]+$'
+}
+
+
+sd_activity_start() {
+	_sd_activity_validate start "$@" || return 1
+	local activity_id="$1"
+
+	cat <<-EOF | sd sparql update
+		PREFIX prov: <http://www.w3.org/ns/prov#>
+		INSERT { <$activity_id> a prov:Activity; prov:startedAtTime ?now } WHERE {
+			BIND (now() AS ?now)
+			FILTER NOT EXISTS { <$activity_id> prov:startedAtTime [] }
+		}
+	EOF
+	sd_return_first_non_zero "${PIPESTATUS[@]}"
+}
+
+
+sd_activity_end() {
+	_sd_activity_validate end "$@" || return 1
+	local activity_id="$1"
+
+	cat <<-EOF | sd sparql update
+		PREFIX prov: <http://www.w3.org/ns/prov#>
+		INSERT { <$activity_id> prov:endedAtTime ?now } WHERE {
+			BIND (now() AS ?now)
+			FILTER NOT EXISTS { <$activity_id> prov:endedAtTime [] }
+		}
+	EOF
+	sd_return_first_non_zero "${PIPESTATUS[@]}"
+}

@@ -1,5 +1,8 @@
 if [[ ! -z ${__module_w3c+x} ]]; then return ; else __module_w3c=1 ; fi
-# Copyright (C) 2019-2023 LinkedData.Center - All Rights Reserved
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
 
 
@@ -14,69 +17,86 @@ sd_w3c_validate() {
 
 
 sd_w3c_update() {
-    local sid="$1"
+    local _sd_sid="$1"
 
-    local last_sparql_update_result
-    last_sparql_update_result="$(sd_curl -s --fail-with-body \
+    local _sd_last_sparql_update_result=""
+    if _sd_last_sparql_update_result="$(sd_curl --retry 0 -s --fail-with-body \
         -X POST \
         --data-binary @- \
         --header "Transfer-Encoding: chunked" \
         --header "Content-Type: application/sparql-update; charset=utf-8" \
-        "${!sid}" )"
-
-    if  [ $? -ne 0 ]; then
-        sd_log -p ERROR "running $last_sparql_update_result..."
-        return 1
+        "${!_sd_sid}" )"; then
+        return 0
     fi
+
+    sd_log -p ERROR "SPARQL update failed: $_sd_last_sparql_update_result"
+    return 1
 }
 
 
 sd_w3c_query() {
-    local sid="$1"
-    local mime_type="$2"
+    local _sd_sid="$1"
+    local _sd_mime_type="$2"
 
-	sd_curl -s --fail-with-body --compressed \
+	sd_curl_read --fail --silent --show-error \
         -X POST \
         --data-binary @- \
         --header "Content-Type: application/sparql-query; charset=utf-8" \
-        --header "Accept: $mime_type; charset=utf-8" \
-        "${!sid}"
+        --header "Accept: $_sd_mime_type; charset=utf-8" \
+        "${!_sd_sid}"
 }
 
 
 
 # Loads all nTriples in stdin to a Graph
 sd_w3c_load() {
-    local sid="$1"
-    local graph="$2"
-    local accrualMethod="$3"
+    local _sd_sid="$1"
+    local _sd_graph="$2"
+    local _sd_accrual_method="$3"
 
-    local first_line
- 
-    function stream_data {
-        if [[ "$accrualMethod" == 'PUT' ]]; then
-            echo "DROP SILENT GRAPH <$graph>;"
-        fi
-        echo "INSERT DATA{ GRAPH <$graph> {" && echo "$first_line" && cat && echo "}}"
-    }
+    local _sd_invalid_iriref='[<>"{}|^`\\[:space:][:cntrl:]]'
+    if [[ -z "$_sd_graph" || "$_sd_graph" =~ $_sd_invalid_iriref ]]; then
+        sd_log -p ERROR "Graph identifier cannot be represented as a SPARQL IRIREF"
+        return 1
+    fi
 
-    if ! read -r first_line; then
-        # return without doing nothing is stdin steram is empty
+    local _sd_first_line
+    if ! read -r _sd_first_line && [[ -z "$_sd_first_line" ]]; then
         sd_log -p INFORMATIONAL "No data stream, load skipped"
         return 0
-    else
-        stream_data | sd_w3c_update "$sid"
     fi
+
+    {
+        if [[ "$_sd_accrual_method" == 'PUT' ]]; then
+            echo "DROP SILENT GRAPH <$_sd_graph>;"
+        fi
+        echo "INSERT DATA{ GRAPH <$_sd_graph> {" && echo "$_sd_first_line" && cat && echo "}}"
+    } | sd_w3c_update "$_sd_sid"
 }
 
 
 
 sd_w3c_size() {
-    echo "SELECT (COUNT(?s) AS ?ntriples) WHERE { ?s ?p ?o }" | sd_w3c_query "$1" "text/csv"  | csvtool drop 1 -
+    local _sd_count
+    _sd_count="$(
+        echo "SELECT (COUNT(?s) AS ?ntriples) WHERE { ?s ?p ?o }" |
+            sd_w3c_query "$1" "text/csv" | csvtool drop 1 - |
+            LC_ALL=C awk '
+                NR == 1 && /^[0-9]+$/ { count = $0 }
+                END {
+                    if (NR != 1 || !length(count)) {
+                        print "SPARQL size query expected one nonnegative decimal count" > "/dev/stderr"
+                        exit 1
+                    }
+                    print count
+                }
+            '
+        sd_return_first_non_zero "${PIPESTATUS[@]}"
+    )" || return "$?"
+    printf '%s\n' "$_sd_count"
 }
 
 
 sd_w3c_erase() {
     echo "DROP SILENT ALL" | sd_w3c_update "$1" 
 }
-

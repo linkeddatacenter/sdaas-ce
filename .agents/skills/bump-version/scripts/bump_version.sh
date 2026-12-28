@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
+
 set -euo pipefail
 export LC_ALL=C
 

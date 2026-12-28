@@ -1,42 +1,66 @@
 if [[ ! -z ${__module_store+x} ]]; then return ; else __module_store=1 ; fi
-# Copyright (C) 2019-2024 LinkedData.Center - All Rights Reserved
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
-sd_include driver
+sd_include driver || return $?
 
 ################################################################################
 ## Core functions definition
 ################################################################################
 
 
+_sd_store_context_sid() {
+    local sid="${1#*=}"
+    if [ "$1" = "sid=$sid" ] && [[ "$sid" =~ ^[a-zA-Z]+$ ]]; then
+        printf '%s' "$sid"
+        return 0
+    fi
+    sd_log -p ERROR "Invalid store context in $2. Expected sid=NAME with letters only."
+    return 1
+}
+
+
 sd_store_erase() {
-    # parse and validate inputs
-    local sid="STORE"
-    eval "declare $SD_DEFAULT_CONTEXT"
-    local OPTIND opt; while getopts ":s:D:" opt; do
+    local sid
+    sid="$(_sd_store_context_sid "${SD_DEFAULT_CONTEXT-}" SD_DEFAULT_CONTEXT)" || return 1
+
+    local OPTIND opt
+    while getopts ":s:D:" opt; do
         case "${opt}" in
             s) sid="$OPTARG" ;;
-            D) eval "declare $OPTARG" ;;
-			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
+            D) sid="$(_sd_store_context_sid "$OPTARG" -D)" || return 1 ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
-    done; 
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 0 )); then
+        sd_log -p ERROR "Unexpected argument. Use -s or -D to select a store."
+        return 1
+    fi
 
-    # call driver function
-    sd_driver_erase "$sid" 
+    sd_driver_erase "$sid"
 }
 
 
 sd_store_size() {
-    # parse and validate inputs
-    local sid="STORE"
-    eval "declare $SD_DEFAULT_CONTEXT"
-    local OPTIND opt; while getopts ":s:D:" opt; do
+    local sid
+    sid="$(_sd_store_context_sid "${SD_DEFAULT_CONTEXT-}" SD_DEFAULT_CONTEXT)" || return 1
+
+    local OPTIND opt
+    while getopts ":s:D:" opt; do
         case "${opt}" in
             s) sid="$OPTARG" ;;
-            D) eval "declare $OPTARG" ;;
-			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
+            D) sid="$(_sd_store_context_sid "$OPTARG" -D)" || return 1 ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
-    done; 
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 0 )); then
+        sd_log -p ERROR "Unexpected argument. Use -s or -D to select a store."
+        return 1
+    fi
 
-    # call driver function
-    sd_driver_size "$sid" 
+    sd_driver_size "$sid"
 }

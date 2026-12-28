@@ -1,22 +1,27 @@
-if [[ ! -z ${__module_view+x} ]]; then return ; else __module_view=1 ; fi
-# Copyright (C) 2019-2023 LinkedData.Center - All Rights Reserved
+if [[ -n ${__module_view+x} ]]; then return ; else __module_view=1 ; fi
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
 
 ################################################################################
 ## Core commands definition
 ################################################################################
 
+_view_config_compgen() {
+	local var
+	while IFS= read -r var; do
+		printf '%s="%s"\n' "$var" "${!var}"
+	done < <(compgen -v "$1")
+}
+
+
 sd_view_config() {
 	if [[ "$#" -ne 0 ]]; then
 	 	sd_log -p ERROR "extra parameters found"
 		return 1
 	fi
-	_view_config_compgen() {
-		for var in $(compgen -v "$1"); do
-			printf "$var=\"${!var}\"\n"
-		done
-	}
-
 	_view_config_compgen SDAAS_
 	_view_config_compgen SD_
 	_view_config_compgen STORE
@@ -28,17 +33,21 @@ sd_view_modules() {
 	 	sd_log -p ERROR "extra parameters found"
 		return 1
 	fi
-	local moduleName moduleVar status
+	local _sd_module_path _sd_module_name _sd_marker _sd_status
 
-	for modulePath in $(ls "$SDAAS_INSTALL_DIR"); do
-		moduleName="$(basename "$modulePath")"
-		moduleVar=$(printf "__module_%s" "$moduleName")
-		if [[ $(eval echo "\${$moduleVar}") ]]; then	
-			status=" --cached"
-		else 
-			status=""
-		fi	
-		printf "%s%s\n" "$(basename "$moduleName")" "$status" 
+	for _sd_module_path in "$SDAAS_INSTALL_DIR"/*; do
+		[[ -e "$_sd_module_path" ]] || continue
+		_sd_module_name="$(basename "$_sd_module_path")"
+		if ! _sd_is_valid_module_name "$_sd_module_name"; then
+			continue
+		fi
+		_sd_marker="__module_${_sd_module_name}"
+		if [[ "${!_sd_marker-}" == "1" ]]; then
+			_sd_status=" --cached"
+		else
+			_sd_status=""
+		fi
+		printf '%s%s\n' "$_sd_module_name" "$_sd_status"
 	done
 }
 
@@ -49,21 +58,39 @@ sd_view_module() {
 	 	sd_log -p ERROR "a module is required"
 		return 1
 	fi
-	local MODULE=${1}
+	local module_name="$1" module_path module_commands
 
-	if [[ -z "$MODULE" ]]; then
+	if [[ -z "$module_name" ]]; then
 		sd_log -p ERROR "No module name specified (try 'sd view modules')"
 		return 1
 	fi
+	sd_validate_module_name "$module_name" || return 1
 
-	for command in $(grep 'sd_.*() {$' "$SDAAS_INSTALL_DIR/$MODULE" | awk '{print $1}' | sed 's/()//'); do
-		printf "%s()\n" "$command" 
-	done
+	module_path="$SDAAS_INSTALL_DIR/$module_name"
+	if [[ ! -f "$module_path" || ! -r "$module_path" ]]; then
+		sd_log -p ERROR "Module '$module_name' is not a readable installed file"
+		return 1
+	fi
+
+	module_commands="$(awk '
+		/sd_.*\(\) \{$/ {
+			command_name = $1
+			sub(/\(\)/, "", command_name)
+			print command_name "()"
+		}
+	' < "$module_path")" || return $?
+	if [[ -n "$module_commands" ]]; then
+		printf '%s\n' "$module_commands"
+	fi
 }
 
 
 
 sd_view_version() {
+	if [[ "$#" -ne 0 ]]; then
+		sd_log -p ERROR "extra parameters found"
+		return 1
+	fi
 	echo "$SDAAS_VERSION"
 }
 
@@ -77,8 +104,14 @@ sd_view_agent() {
 			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
     done; shift $((OPTIND-1))
+	if [[ "$#" -ne 0 ]]; then
+		sd_log -p ERROR "extra parameters found"
+		return 1
+	fi
 	sd_validate output_format "^(rdfxml|ntriples|turtle)$" || return 1
 
+	local signature_literal
+	signature_literal="$(jq -cn --arg value "$SDAAS_SIGNATURE" '$value')" || return $?
 
 	cat <<-EOF |  sd_rapper -i turtle -o "$output_format"  - "$AGENT_ID"
 	@prefix foaf: <http://xmlns.com/foaf/0.1/> .
@@ -86,7 +119,7 @@ sd_view_agent() {
 	@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 	<$AGENT_ID> a prov:SoftwareAgent, prov:Agent ;
 		rdfs:label "SDaaS Agent" ;
-		foaf:name "$SDAAS_SIGNATURE" .
+		foaf:name $signature_literal .
 	EOF
 	sd_return_first_non_zero "${PIPESTATUS[@]}"
 }
@@ -102,15 +135,33 @@ sd_view_ontology() {
 			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
     done; shift $((OPTIND-1))
+	if [[ "$#" -ne 0 ]]; then
+		sd_log -p ERROR "extra parameters found"
+		return 1
+	fi
 	sd_validate output_format "^(rdfxml|ntriples|turtle)$" || return 1
 
-	function get_triples {
-		local files_array="$(find $SDAAS_ETC -type f \( -name "*.rdf" -o -name "*.nt" -o -name "*.ttl" \))"
-		for file in "${files_array[@]}"; do
+	local manifest file discovery_status=0 cleanup_status=0
+	local -a files=()
+	manifest="$(mktemp)" || return $?
+	find "$SDAAS_ETC" -type f \( -name '*.rdf' -o -name '*.nt' -o -name '*.ttl' \) -print0 \
+		> "$manifest" || discovery_status=$?
+	if [[ "$discovery_status" -eq 0 ]]; then
+		mapfile -d '' -t files < "$manifest" || discovery_status=$?
+	fi
+	rm -f -- "$manifest" || cleanup_status=$?
+	sd_return_first_non_zero "$discovery_status" "$cleanup_status" || return $?
+
+	if [[ "${#files[@]}" -eq 0 ]]; then
+		sd_log -p ERROR "No ontology RDF files found in $SDAAS_ETC"
+		return 1
+	fi
+
+	{
+		for file in "${files[@]}"; do
 			sd_rapper -g -I "urn:sdaas:tbox" -o ntriples "$file" || sd_abort "Internal error, invalid tbox $file"
 		done
-		sd_view_agent
-	}
-
-	get_triples | sd_rapper -i ntriples -o "$output_format"  - "urn:sdaas:tbox"
+		sd_view_agent -o ntriples
+	} | sd_rapper -i ntriples -o "$output_format" - "urn:sdaas:tbox"
+	sd_return_first_non_zero "${PIPESTATUS[@]}"
 }

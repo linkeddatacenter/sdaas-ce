@@ -1,4 +1,8 @@
 #!/usr/bin/env bats
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
 setup() {
 	local repo

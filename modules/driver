@@ -1,5 +1,8 @@
 if [[ ! -z ${__module_driver+x} ]]; then return ; else __module_driver=1 ; fi
-# Copyright (C) 2019-2023 LinkedData.Center - All Rights Reserved
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
 
 ################################################################################
@@ -8,54 +11,87 @@ if [[ ! -z ${__module_driver+x} ]]; then return ; else __module_driver=1 ; fi
 
 sd_driver_validate() {
     [[ "$#" -eq 1 ]] || return 99
-    local sid="$1"
-    sd_validate sid "^[a-zA-Z]+$" || return 1
-    sd_validate "$sid" "^https?:" || return 2
-    
+    local _sd_sid="$1"
+    sd_validate _sd_sid "^[a-zA-Z]+$" || return 1
+    sd_validate "$_sd_sid" "^https?:" || return 2
+
 	## Validate and load the STORE driver
-	local driver_type_var="${sid}_TYPE"
-	local driver="${!driver_type_var}"
+	local _sd_driver_type_var="${_sd_sid}_TYPE"
+	local _sd_driver="${!_sd_driver_type_var-}"
 
     ## Lazy initialization of ${sid}_TYPE driver variable
-	if [[ -z "$driver" ]]; then
-		sd_log -p WARNING "valid driver for $sid not found, w3c used"
-		driver="w3c"
-		declare -g "$driver_type_var=$driver"
+	if [[ -z "$_sd_driver" ]]; then
+		sd_log -p WARNING "valid driver for $_sd_sid not found, w3c used"
+		_sd_driver="w3c"
+		local _sd_errexit=0
+		if [[ "$-" == *e* ]]; then
+			_sd_errexit=1
+		fi
+		local _sd_assign_status=0
+		set +e
+		printf -v "$_sd_driver_type_var" '%s' "$_sd_driver"
+		_sd_assign_status=$?
+		if [[ "$_sd_errexit" -eq 1 ]]; then
+			set -e
+		fi
+		if [[ "$_sd_assign_status" -ne 0 ]]; then
+			sd_log -p ERROR "unable to initialize driver type for $_sd_sid"
+			return 1
+		fi
 	fi
 
-	sd_include "$driver" || sd_abort "internal error including driver $driver"
+	if [[ "$_sd_driver" == "driver" ]]; then
+		sd_log -p ERROR "invalid driver '$_sd_driver' for $_sd_sid: recursive driver selection"
+		return 1
+	fi
+
+	local _sd_include_status=0
+	if sd_include "$_sd_driver"; then
+		_sd_include_status=0
+	else
+		_sd_include_status=$?
+		sd_log -p ERROR "unable to load driver '$_sd_driver' for $_sd_sid"
+		return "$_sd_include_status"
+	fi
 
     ## Call specific driver validation
-    "sd_${!driver_type_var}_validate" "$sid"
+	local _sd_validation_fn="sd_${_sd_driver}_validate"
+	if ! declare -F "$_sd_validation_fn" >/dev/null; then
+		sd_log -p ERROR "invalid driver '$_sd_driver' for $_sd_sid: missing validation function $_sd_validation_fn"
+		return 1
+	fi
+	"$_sd_validation_fn" "$_sd_sid"
 }
 
 
 
 sd_driver_update() {
     [[ "$#" -eq 1 ]] || return 99
-    local sid="$1"
+    local _sd_sid="$1"
 
-    sd_driver_validate "$sid"  || return 1
+    sd_driver_validate "$_sd_sid"  || return 1
     # sd_validate not used for update_string because it is too heavvy to check, ltet this duty to SPARQL parser in graph store
     
     # call driver function
-    local driver_type_var="${sid}_TYPE"
-    "sd_${!driver_type_var}_update" "$sid"
+    local _sd_driver_type_var="${_sd_sid}_TYPE"
+    local _sd_driver="${!_sd_driver_type_var-}"
+    "sd_${_sd_driver}_update" "$_sd_sid"
 }
 
 
 sd_driver_query() {
     [[ "$#" -eq 2 ]] || return 99
-    local sid="$1"
-    local mime_type="$2"
+    local _sd_sid="$1"
+    local _sd_mime_type="$2"
 
-    sd_driver_validate "$sid" || return 1
-    sd_validate mime_type "^[a-z]+\/[a-z0-9.+-]+$" || return 2
+    sd_driver_validate "$_sd_sid" || return 1
+    sd_validate _sd_mime_type "^[a-z]+\/[a-z0-9.+-]+$" || return 2
     # sd_validate not used for query_command becaus can be anithing
 
     # call driver function and post-processing results
-    local driver_type_var="${sid}_TYPE"
-    "sd_${!driver_type_var}_query" "${sid}" "$mime_type" | tr -d '\r'
+    local _sd_driver_type_var="${_sd_sid}_TYPE"
+    local _sd_driver="${!_sd_driver_type_var-}"
+    "sd_${_sd_driver}_query" "$_sd_sid" "$_sd_mime_type" | tr -d '\r'
 	sd_return_first_non_zero "${PIPESTATUS[@]}"
 }
 
@@ -63,39 +99,42 @@ sd_driver_query() {
 
 sd_driver_load() {
     [[ "$#" -eq 3 ]] || return 99
-    local sid="$1"
-    local accrualMethod="$2"
-    local graph="$3"
+    local _sd_sid="$1"
+    local _sd_accrual_method="$2"
+    local _sd_graph="$3"
 
-    sd_driver_validate "$sid" || return 1
-    sd_validate accrualMethod "^(PUT|POST)$" || return 2
-    sd_validate graph "^(http|https|ftp|file|urn):" || return 3
+    sd_driver_validate "$_sd_sid" || return 1
+    sd_validate _sd_accrual_method "^(PUT|POST)$" || return 2
+    sd_validate _sd_graph '^(http|https|ftp|file|urn):[^<>"{}|^`\\[:space:][:cntrl:]]+$' || return 3
 
     # call rapper and pipe it to driver load function
-    local driver_type_var="${sid}_TYPE"
-    "sd_${!driver_type_var}_load" "$sid" "$graph" "$accrualMethod"
+    local _sd_driver_type_var="${_sd_sid}_TYPE"
+    local _sd_driver="${!_sd_driver_type_var-}"
+    "sd_${_sd_driver}_load" "$_sd_sid" "$_sd_graph" "$_sd_accrual_method"
 }
 
 
 sd_driver_size() {
     [[ "$#" -eq 1 ]] || return 99
-    local sid="$1"
+    local _sd_sid="$1"
     
-    sd_driver_validate "$sid" || return 1
+    sd_driver_validate "$_sd_sid" || return 1
 
     # call driver function and post-processing results
-    local driver_type_var="${sid}_TYPE"
-    "sd_${!driver_type_var}_size" "$sid" 
+    local _sd_driver_type_var="${_sd_sid}_TYPE"
+    local _sd_driver="${!_sd_driver_type_var-}"
+    "sd_${_sd_driver}_size" "$_sd_sid"
 }
 
 
 
 sd_driver_erase() {
     [[ "$#" -eq 1 ]] || return 99
-    local sid="$1"
-    sd_driver_validate "$sid" || return 1
+    local _sd_sid="$1"
+    sd_driver_validate "$_sd_sid" || return 1
 
     # call driver function and post-processing results
-    local driver_type_var="${sid}_TYPE"
-    "sd_${!driver_type_var}_erase" "$sid" 
+    local _sd_driver_type_var="${_sd_sid}_TYPE"
+    local _sd_driver="${!_sd_driver_type_var-}"
+    "sd_${_sd_driver}_erase" "$_sd_sid"
 }

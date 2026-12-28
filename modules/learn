@@ -1,0 +1,104 @@
+if [[ -n ${__module_learn+x} ]]; then return; fi
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
+
+sd_include kees || return $?
+__module_learn=1
+
+# Use the settings resolved by _sd_learn. Keep cleanup local to this
+# subshell so an existing EXIT handler (including KEES locks) stays intact.
+_sd_learn_load() (
+    local staged
+    staged="$(mktemp -- "${TMPDIR:-/tmp}/sdaas-learn.XXXXXXXXXX")" || return $?
+    trap 'rm -f -- "$staged"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # A producer may emit valid triples before it fails. Check every stage
+    # before even opening a graph load, especially a destructive PUT.
+    case "$command" in
+        rule) sd_sparql_rule -s "$sid" ;;
+        file) sd_rapper -g "$input_file" ;;
+        resource)
+            sd_curl_rdf --globoff "$source" | sd_rapper -g - "$source"
+            sd_return_first_non_zero "${PIPESTATUS[@]}"
+            ;;
+    esac | sd_kees_metadata "${metadata[@]}" >| "$staged"
+    sd_return_first_non_zero "${PIPESTATUS[@]}" || return $?
+
+    [[ -s "$staged" ]] || return 0
+    sd_sparql_graph -s "$sid" -a "$accrual_policy" "$graph" < "$staged" || return $?
+    if [[ "$command" == resource ]]; then
+        sd_log -p DEBUG "Loaded <$source> into graph <$graph>"
+    fi
+)
+
+_sd_learn() {
+    local command="$1" OPTIND=1
+    shift
+    local -A context=([sid]=STORE [accrual_policy]=PUT)
+    case "$command" in
+        rule) context[activity_type]=Reasoning; context[accrual_policy]=POST ;;
+        resource) context[graph_type]=ThirdPartyData ;;
+    esac
+    _sd_kees_options learn "$@" || return $?
+    shift "$((OPTIND - 1))"
+    (( $# <= 1 )) || return 1
+    local sid="${context[sid]}" accrual_policy="${context[accrual_policy]}"
+    # Nested SPARQL calls accept only a single store assignment.
+    # shellcheck disable=SC2034
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+    local input_file encoded_path
+    sd_validate accrual_policy '^(PUT|POST)$' || return 4
+
+    case "$command" in
+        rule)
+            if [[ -n "${1-}" ]]; then context[graph]="$1"; fi
+            if [[ -z "${context[graph]-}" ]]; then context[graph]="$(sd_uuid)" || return $?; fi
+            ;;
+        file)
+            if [[ -z "${1-}" ]]; then
+                sd_log -p ERROR "Expected an RDF file path"
+                return 3
+            fi
+            # A final marker keeps command substitution from stripping
+            # trailing newlines that belong to the filename.
+            if [[ ! -f "$1" || ! -r "$1" ]] || ! input_file="$(readlink -en -- "$1" && printf .)"; then
+                sd_log -p ERROR "Cannot read RDF file: $1"
+                return 5
+            fi
+            input_file="${input_file%.}"
+            if [[ -z "${context[source]-}" ]]; then
+                encoded_path="$(sd_url_encode "$input_file")" || return $?
+                context[source]="file://localhost${encoded_path//%2F//}"
+            fi
+            ;;
+        resource)
+            if [[ -n "${1-}" ]]; then context[source]="$1"; fi
+            if [[ -z "${context[source]-}" ]]; then
+                sd_log -p ERROR "Expected an RDF resource URL"
+                return 3
+            fi
+            ;;
+    esac
+    _sd_kees_prepare_metadata || return $?
+    local graph="${context[graph]}" source="${context[source]}" key
+    local -a metadata=()
+    for key in sid graph source trust graph_type activity_type activity_id started_at agent_id; do
+        metadata+=(-D "$key=${context[$key]}")
+    done
+
+    _sd_learn_load || {
+        local rc=$?
+        sd_log -p ERROR "Failed to load $command <${source:-stdin}> into graph <$graph> on $sid"
+        if [[ "$command" == resource ]]; then return 1; fi
+        return "$rc"
+    }
+}
+
+sd_learn_rule() { _sd_learn rule "$@"; }
+sd_learn_file() { _sd_learn file "$@"; }
+sd_learn_resource() { _sd_learn resource "$@"; }

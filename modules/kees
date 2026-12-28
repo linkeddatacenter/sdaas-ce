@@ -1,0 +1,424 @@
+if [[ -n ${__module_kees+x} ]]; then return; fi
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
+
+sd_include sparql || return $?
+__module_kees=1
+
+# Parse into the command's local associative array. Only spaces separate
+# assignments. Keep everything after the first '=' as data.
+_sd_kees_context() {
+    local field key
+    local -a fields
+    if [[ -z "$1" || "$1" =~ [[:cntrl:]] ]]; then
+        sd_log -p ERROR "Invalid KEES context"
+        return 1
+    fi
+    IFS=' ' read -r -a fields <<< "$1"
+    if (( ${#fields[@]} == 0 )); then
+        sd_log -p ERROR "Empty KEES context"
+        return 1
+    fi
+    for field in "${fields[@]}"; do
+        key="${field%%=*}"
+        case "$field" in
+            sid=*|trust=*|activity_type=*|graph=*|graph_type=*|source=*|activity_id=*|started_at=*|agent_id=*) ;;
+            agent=*) [[ "$2" == lock ]] || return 1 ;;
+            *) sd_log -p ERROR "Expected a supported KEES key=value assignment"; return 1 ;;
+        esac
+        context["$key"]="${field#*=}"
+    done
+}
+
+# KEES and Learn share metadata options. Leave OPTIND in the caller so it
+# can handle its own positional arguments.
+_sd_kees_options() {
+    local command="$1" opt store_name
+    shift
+    _sd_kees_context "${SD_DEFAULT_CONTEXT-}" "$command" || return 1
+    while getopts ":D:s:a:" opt; do
+        case "$opt" in
+            D) _sd_kees_context "$OPTARG" "$command" || return 1 ;;
+            s) [[ "$command" != metadata ]] || return 1
+               context[sid]="$OPTARG" ;;
+            a) case "$command" in
+                   lock) context[agent]="$OPTARG" ;;
+                   learn) context[accrual_policy]="$OPTARG" ;;
+                   *) sd_log -p ERROR "Invalid option: -a"; return 1 ;;
+               esac ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG"; return 1 ;;
+        esac
+    done
+    store_name="${context[sid]}"
+    sd_validate store_name '^[a-zA-Z]+$' || return 1
+    sd_validate "$store_name" '^https?:[^<>"{}|^`\\[:space:][:cntrl:]]+$' || return 1
+    [[ "$command" == metadata ]] || sd_driver_validate "$store_name" || return 1
+}
+
+_sd_kees_store_options() {
+    local -A context=([sid]=STORE)
+    local OPTIND=1 command="$1"
+    shift
+    _sd_kees_options "$command" "$@" || return 1
+    shift "$((OPTIND - 1))"
+    sid="${context[sid]}"
+    case "$command" in
+        lock) agent="${context[agent]-$AGENT_ID}" ;;
+        now|date|is) (( $# == 1 )) || return 1; stage="$1"; return 0 ;;
+        invalidate)
+            (( $# <= 1 )) || return 1
+            if (( $# )); then activity_id="$1"; else activity_id="$(sd_uuid)" || return $?; fi
+            return 0 ;;
+    esac
+    (( $# == 0 ))
+}
+
+_sd_kees_validate_iri() {
+    sd_validate "$1" '^(http|https|urn):[^<>"{}|^`\\[:space:][:cntrl:]]+$'
+}
+
+# Require an actual ASK result. A transport or decoding error must never
+# become a false result (which would cause an unlimited retry).
+_sd_kees_ask() {
+    local result
+    result="$(sd_sparql_query -s "$1" -o json)" || return $?
+    jq -sr '
+        if length == 1 and (.[0].head | type) == "object" and
+           (.[0] | has("results") | not) and (.[0].boolean | type) == "boolean"
+        then .[0].boolean else error("Invalid KEES ASK response") end
+    ' <<< "$result"
+}
+
+# A successful acquisition belongs to the endpoint and driver, even when
+# the store variable was local to a function or is reassigned before EXIT.
+declare -gA _SD_KEES_LOCKS
+
+_sd_kees_release() {
+    local sid="$1" owner="$2" SD_DEFAULT_CONTEXT="sid=$1"
+    sd_sparql_update -s "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		DELETE { ?kb kees:isLockedBy $owner }
+		WHERE { ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> ; kees:isLockedBy $owner }
+	SPARQL
+}
+
+_sd_kees_cleanup() {
+    local key KEESTARGET KEESTARGET_TYPE
+    for key in "${!_SD_KEES_LOCKS[@]}"; do
+        KEESTARGET="${key#*|}"
+        # sd_driver_validate looks up the companion variable by name.
+        # shellcheck disable=SC2034
+        KEESTARGET_TYPE="${key%%|*}"
+        if ! _sd_kees_release KEESTARGET "<${_SD_KEES_LOCKS[$key]}>"; then
+            sd_log -p ERROR "Failed to release KEES lock on $KEESTARGET"
+        fi
+    done
+    return "$1"
+}
+
+_sd_kees_register_cleanup() {
+    local previous handler
+    if ! previous="$(trap -P EXIT 2>/dev/null)"; then
+        # Bash before 5.3 wraps the handler in single quotes and escapes
+        # embedded apostrophes in its reusable 'trap -p' output.
+        local escaped_quote="'\\''"
+        previous="$(trap -p EXIT)"
+        previous="${previous#trap -- \'}"
+        previous="${previous%\' EXIT}"
+        previous="${previous//"$escaped_quote"/\'}"
+    fi
+    [[ "$previous" != 'if _sd_kees_cleanup "$?"; then'* ]] || return 0
+    # The conditional keeps errexit from skipping the original handler on
+    # failure and presents it with the original $? in both branches.
+    handler="if _sd_kees_cleanup \"\$?\"; then
+${previous:-:}
+else
+${previous:-:}
+fi"
+    # Capture the previous handler now, leaving $? for EXIT.
+    # shellcheck disable=SC2064
+    trap "$handler" EXIT
+}
+
+sd_kees_unlock() {
+    local sid driver_var key
+    _sd_kees_store_options unlock "$@" || return $?
+    driver_var="${sid}_TYPE"
+    key="${!driver_var}|${!sid}"
+    # Explicit unlock remains an administrative release of any owner.
+    _sd_kees_release "$sid" '?owner' || return $?
+    unset '_SD_KEES_LOCKS[$key]'
+}
+
+sd_kees_lock() {
+    local sid agent driver_var answer
+    _sd_kees_store_options lock "$@" || return $?
+    _sd_kees_validate_iri agent || return 2
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+    driver_var="${sid}_TYPE"
+
+    while :; do
+        sd_sparql_update -s "$sid" <<-SPARQL || return $?
+			PREFIX kees: <http://linkeddata.center/kees/v1#>
+			PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+			INSERT { [] a kees:KnowledgeGraph ; sd:endpoint <${!sid}> }
+			WHERE { FILTER NOT EXISTS { [] a kees:KnowledgeGraph ; sd:endpoint <${!sid}> } };
+			INSERT { ?kb kees:isLockedBy <$agent> }
+			WHERE {
+			    ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> .
+			    FILTER NOT EXISTS { ?kb kees:isLockedBy [] }
+			}
+		SPARQL
+
+        answer="$(_sd_kees_ask "$sid" <<-SPARQL
+			PREFIX kees: <http://linkeddata.center/kees/v1#>
+			PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+			ASK { ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> ; kees:isLockedBy <$agent> }
+		SPARQL
+        )" || return $?
+        if [[ "$answer" == true ]]; then
+            _SD_KEES_LOCKS["${!driver_var}|${!sid}"]="$agent"
+            _sd_kees_register_cleanup
+            return $?
+        fi
+        sleep "$(( RANDOM % 11 + 5 ))" || return $?
+    done
+}
+
+sd_kees_boot() {
+    local sid result owner created init lock=""
+    _sd_kees_store_options boot "$@" || return $?
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+    created="$(sd_now)" || return $?
+    result="$(sd_sparql_query -s "$sid" -o json <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		SELECT ?agent WHERE {
+		    [] a kees:KnowledgeGraph ; sd:endpoint <${!sid}> ; kees:isLockedBy ?agent
+		} LIMIT 2
+	SPARQL
+    )" || return $?
+    # CSV cannot distinguish a URI from a literal with the same spelling.
+    owner="$(jq -ser '
+        if length != 1 or .[0].head.vars != ["agent"] or (.[0] | has("boolean")) or
+           (.[0].results.bindings | type) != "array"
+        then error("Invalid KEES lock response") end |
+        .[0].results.bindings |
+        if length == 0 then ""
+        elif length == 1 and .[0].agent.type == "uri" and
+             (.[0].agent.value | type == "string" and length > 0 and (test("[[:cntrl:]]") | not))
+        then .[0].agent.value
+        else error("Ambiguous or invalid KEES lock owner") end
+    ' <<< "$result")" || return $?
+    if [[ -n "$owner" ]]; then
+        _sd_kees_validate_iri owner || return 1
+        lock="kees:isLockedBy <$owner> ;"
+    fi
+
+    # Prepare the complete replacement before the destructive erase. An
+    # inherited lock is restored here, never registered for this shell's EXIT.
+    init="$(cat <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		PREFIX dct: <http://purl.org/dc/terms/>
+		PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+		INSERT DATA {
+		    [] a kees:KnowledgeGraph ;
+		        sd:endpoint <${!sid}> ;
+		        sd:feature kees:Status, kees:Locking ;
+		        $lock
+		        dct:created "$created"^^xsd:dateTime .
+		}
+	SPARQL
+    )" || return $?
+    sd_driver_erase "$sid" || return $?
+    sd_sparql_update -s "$sid" <<< "$init" || {
+        local rc=$?
+        sd_log -p ERROR "Erased $sid but initialization failed. Check metadata and lock ownership before retrying boot."
+        return "$rc"
+    }
+}
+
+sd_kees_now() {
+    local sid stage
+    _sd_kees_store_options now "$@" || return $?
+    sd_validate stage '^(ingested|reasoned|enriched|published|versioned)$' || return 2
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+
+    sd_sparql_update -s "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		INSERT { ?kb kees:$stage ?now }
+		WHERE {
+		    ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> .
+		    BIND (NOW() AS ?now)
+		}
+	SPARQL
+}
+
+sd_kees_date() {
+    local sid stage predicate
+    _sd_kees_store_options date "$@" || return $?
+    sd_validate stage '^(created|ingested|reasoned|enriched|published|versioned)$' || return 2
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+    predicate="kees:$stage"
+    if [[ "$stage" == created ]]; then predicate=dct:created; fi
+
+    sd_sparql_list -s "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		PREFIX dct: <http://purl.org/dc/terms/>
+		SELECT ?date WHERE {
+		    [] a kees:KnowledgeGraph ; sd:endpoint <${!sid}> ; $predicate ?date .
+		} ORDER BY DESC(?date) LIMIT 1
+	SPARQL
+}
+
+sd_kees_is() {
+    local sid stage pattern answer
+    _sd_kees_store_options is "$@" || return $?
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+    local target="?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> ."
+    local valid="$target FILTER NOT EXISTS { ?kb prov:wasInvalidatedBy [] }"
+    case "$stage" in
+        created) pattern="$valid ?kb dct:created []" ;;
+        invalid) pattern="$target ?kb prov:wasInvalidatedBy []" ;;
+        locked) pattern="$target ?kb kees:isLockedBy []" ;;
+        empty) pattern="FILTER NOT EXISTS { ?s ?p ?o }" ;;
+        ingested|reasoned|enriched|published|versioned)
+            pattern="$valid ?kb kees:$stage ?date" ;;
+        stable)
+            pattern="$valid
+                FILTER NOT EXISTS {
+                    ?activity a prov:Activity .
+                    OPTIONAL { ?activity prov:startedAtTime ?started }
+                    OPTIONAL { ?activity prov:endedAtTime ?ended }
+                    FILTER (!BOUND(?started) || !BOUND(?ended))
+                }" ;;
+        *) sd_log -p ERROR "Unknown KEES status"; return 2 ;;
+    esac
+    answer="$(_sd_kees_ask "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		PREFIX prov: <http://www.w3.org/ns/prov#>
+		PREFIX dct: <http://purl.org/dc/terms/>
+		ASK { $pattern }
+	SPARQL
+    )" || return $?
+    [[ "$answer" == true ]]
+}
+
+sd_kees_invalidate() {
+    local sid activity_id
+    _sd_kees_store_options invalidate "$@" || return $?
+    _sd_kees_validate_iri activity_id || return 2
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+
+    sd_sparql_update -s "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		PREFIX prov: <http://www.w3.org/ns/prov#>
+		INSERT {
+		    ?kb prov:wasInvalidatedBy <$activity_id> .
+		    <$activity_id> a prov:Activity
+		}
+		WHERE {
+		    ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> .
+		    FILTER NOT EXISTS { ?kb prov:wasInvalidatedBy [] }
+		}
+	SPARQL
+}
+
+sd_kees_describe() {
+    local sid
+    _sd_kees_store_options describe "$@" || return $?
+    local SD_DEFAULT_CONTEXT="sid=$sid"
+
+    sd_sparql_rule -s "$sid" <<-SPARQL
+		PREFIX kees: <http://linkeddata.center/kees/v1#>
+		PREFIX sd: <http://www.w3.org/ns/sparql-service-description#>
+		DESCRIBE ?kb WHERE { ?kb a kees:KnowledgeGraph ; sd:endpoint <${!sid}> }
+	SPARQL
+}
+
+# Resolve and validate the metadata settings before either a Learn producer
+# or the standalone metadata filter starts emitting data.
+_sd_kees_prepare_metadata() {
+    local graph="${context[graph]:-${context[source]-}}" source="${context[source]-}"
+    local activity_type="${context[activity_type]-Learning}" graph_type="${context[graph_type]-FirstPartyData}"
+    local agent_id="${context[agent_id]-$AGENT_ID}" trust="${context[trust]-1}"
+    local activity_id="${context[activity_id]-}" started_at="${context[started_at]-}"
+    local graph_iri='^(http|https|ftp|file|urn):[^<>"{}|^`\\[:space:][:cntrl:]]+$'
+
+    sd_validate graph "$graph_iri" || return 2
+    [[ -z "$source" ]] || sd_validate source "$graph_iri" || return 3
+    case "$activity_type" in
+        Booting|Learning|Reasoning|Enriching|Publishing|Deduction|Abduction)
+            activity_type="http://linkeddata.center/kees/v1#$activity_type" ;;
+        *) _sd_kees_validate_iri activity_type || return 4 ;;
+    esac
+    if [[ ! -v 'context[activity_id]' ]]; then activity_id="$(sd_uuid)" || return $?; fi
+    if [[ ! -v 'context[started_at]' ]]; then started_at="$(sd_now)" || return $?; fi
+    _sd_kees_validate_iri activity_id || return 6
+    sd_validate started_at '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$' || return 7
+    sd_validate trust '^(0\.[0-9]+|1|1\.0+)$' || return 8
+    case "$graph_type" in
+        Axiom|FirstPartyData|SecondPartyData|ThirdPartyData)
+            graph_type="http://linkeddata.center/kees/v1#$graph_type" ;;
+        *) _sd_kees_validate_iri graph_type || return 9 ;;
+    esac
+    _sd_kees_validate_iri agent_id || return 10
+
+    context[graph]="$graph"
+    context[source]="$source"
+    context[activity_type]="$activity_type"
+    context[graph_type]="$graph_type"
+    context[agent_id]="$agent_id"
+    context[trust]="$trust"
+    context[activity_id]="$activity_id"
+    context[started_at]="$started_at"
+}
+
+sd_kees_metadata() {
+    local -A context=([sid]=STORE)
+    local OPTIND=1
+    _sd_kees_options metadata "$@" || return $?
+    shift "$((OPTIND - 1))"
+    (( $# <= 1 )) || return 1
+    if [[ -n "${1-}" ]]; then context[graph]="$1"; fi
+    _sd_kees_prepare_metadata || return $?
+
+    local first_line digest subject quality_uri ended_at
+    if ! IFS= read -r first_line && [[ -z "$first_line" ]]; then return 0; fi
+    quality_uri="$(sd_uuid)" || return $?
+    ended_at="$(sd_now)" || return $?
+    digest="$(printf '%s' "${context[graph]}" | md5sum
+        sd_return_first_non_zero "${PIPESTATUS[@]}")" || return $?
+    subject="urn:graph:${digest%% *}"
+
+    # Preserve the payload, adding a newline for an unterminated final record.
+    printf '%s\n' "$first_line" || return $?
+    LC_ALL=C awk '1' || return $?
+    cat <<-RDF || return $?
+		<$subject> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${context[graph_type]}> .
+		<$subject> <http://www.w3.org/ns/sparql-service-description#name> <${context[graph]}> .
+		<$subject> <http://www.w3.org/ns/prov#wasGeneratedBy> <${context[activity_id]}> .
+		<$subject> <http://www.w3.org/ns/dqv#hasQualityMeasurement> <$quality_uri> .
+		<$subject> <http://purl.org/dc/terms/modified> "$ended_at"^^<http://www.w3.org/2001/XMLSchema#dateTime> .
+	RDF
+    if [[ -n "${context[source]}" ]]; then
+        printf '<%s> <http://purl.org/dc/terms/source> <%s> .\n' "$subject" "${context[source]}" || return $?
+    fi
+    cat <<-RDF
+		<$quality_uri> <http://www.w3.org/ns/dqv#value> "${context[trust]}"^^<http://www.w3.org/2001/XMLSchema#decimal> .
+		<$quality_uri> <http://www.w3.org/ns/dqv#isMeasurementOf> <http://linkeddata.center/kees/v1#trustLevel> .
+		<$quality_uri> <http://www.w3.org/ns/prov#wasGeneratedBy> <${context[activity_id]}> .
+		<${context[activity_id]}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <${context[activity_type]}> .
+		<${context[activity_id]}> <http://www.w3.org/ns/prov#startedAtTime> "${context[started_at]}"^^<http://www.w3.org/2001/XMLSchema#dateTime> .
+		<${context[activity_id]}> <http://www.w3.org/ns/prov#endedAtTime> "$ended_at"^^<http://www.w3.org/2001/XMLSchema#dateTime> .
+		<${context[activity_id]}> <http://www.w3.org/ns/prov#wasAssociatedWith> <${context[agent_id]}> .
+	RDF
+}

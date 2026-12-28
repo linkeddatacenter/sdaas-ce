@@ -1,8 +1,12 @@
 #!/usr/bin/env bats
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
 function on_script_startup {
 	source "$SDAAS_INSTALL_DIR/core" NO_SPLASH
-	TESTSTORE="http://kb:8080/sdaas/sparql"
+	export TESTSTORE="${SDAAS_TEST_STORE:-http://kb:8080/sdaas/sparql}"
 	TESTSTORE_TYPE="w3c"
 	INSERT_TEST_STATEMENT="
 # This is a comment to ensure new lines are evaluated

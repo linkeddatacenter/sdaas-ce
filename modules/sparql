@@ -1,7 +1,37 @@
-if [[ ! -z ${__module_sparql+x} ]]; then return ; else __module_sparql=1 ; fi
-# Copyright (C) 2019-2023 LinkedData.Center - All Rights Reserved
+if [[ -n ${__module_sparql+x} ]]; then return ; else __module_sparql=1 ; fi
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
-sd_include driver
+sd_include driver || return $?
+
+# Assign only the command's allowlisted, caller-local settings.
+_sd_sparql_context() {
+    local value="${2#*=}"
+    if [ "$2" = "sid=$value" ] && [[ "$value" =~ ^[a-zA-Z][a-zA-Z0-9_.:/-]*$ ]]; then
+        sid="$value"
+    elif [ "$1" = query ] &&
+        { [ "$2" = "output_format=$value" ] || [ "$2" = "out_format=$value" ]; } &&
+        [[ "$value" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+        output_format="$value"
+    elif [ "$1" = graph ] && [ "$2" = "accrual_method=$value" ] &&
+        { [ "$value" = PUT ] || [ "$value" = POST ]; }; then
+        accrual_method="$value"
+    else
+        sd_log -p ERROR "Invalid SPARQL $1 context in $3. Expected one supported key=value declaration."
+        return 1
+    fi
+}
+
+
+_sd_sparql_csv_head() {
+    local head_status=0 drain_status=0
+    csvtool head 2 - || head_status=$?
+    # Keep the upstream pipe open until the producer finishes writing.
+    cat >/dev/null || drain_status=$?
+    sd_return_first_non_zero "$head_status" "$drain_status"
+}
 
 ################################################################################
 ## Core commands definition
@@ -10,17 +40,23 @@ sd_include driver
 sd_sparql_update() {
     # parse and validate inputs
     local sid="STORE"
-    eval "declare $SD_DEFAULT_CONTEXT"
-    local OPTIND opt; while getopts ":s:D:" opt; do
+    _sd_sparql_context update "${SD_DEFAULT_CONTEXT-}" SD_DEFAULT_CONTEXT || return 1
+    local OPTIND opt
+    while getopts ":s:D:" opt; do
         case "${opt}" in
             s) sid="$OPTARG" ;;
-            D) eval "declare $OPTARG" ;;
-			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
+            D) _sd_sparql_context update "$OPTARG" -D || return 1 ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
-    done; 
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 0 )); then
+        sd_log -p ERROR "Unexpected argument. Usage: sd sparql update [-s NAME] [-D CONTEXT] < update.rq"
+        return 1
+    fi
 
     # call driver function
-    sd_driver_update "$sid" 
+    sd_driver_update "$sid"
 }
 
 
@@ -28,20 +64,26 @@ sd_sparql_update() {
 sd_sparql_query() {
     # parse and validate inputs
     local sid="STORE" output_format="xml"
-    eval "declare $SD_DEFAULT_CONTEXT"
-    local OPTIND opt; while getopts ":o:s:D:" opt; do
+    _sd_sparql_context query "${SD_DEFAULT_CONTEXT-}" SD_DEFAULT_CONTEXT || return 1
+    local OPTIND opt
+    while getopts ":o:s:D:" opt; do
         case "${opt}" in
             o) output_format="${OPTARG}" ;;
             s) sid="${OPTARG}" ;;
-            D) eval "declare $OPTARG" ;;
-			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
+            D) _sd_sparql_context query "$OPTARG" -D || return 1 ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
-    done; shift $((OPTIND-1))
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 0 )); then
+        sd_log -p ERROR "Unexpected argument. Usage: sd sparql query [-o FORMAT] [-s NAME] [-D CONTEXT] < query.rq"
+        return 1
+    fi
 
     # Validate output_format
     local media_type
 	case "${output_format}" in
-		csv*) media_type="text/csv" ;;
+        csv|csv-h|csv-1|csv-f1) media_type="text/csv" ;;
         tsl) media_type="text/tab-separated-values" ;;
         json) media_type="application/sparql-results+json" ;;
         xml|boolean|test) media_type="application/sparql-results+xml" ;;
@@ -57,8 +99,8 @@ sd_sparql_query() {
     # call driver function and post-processing results
 	case "$output_format" in
 		csv-h)   sd_driver_query "$sid" "$media_type" | csvtool drop 1 - ;;
-		csv-1)   sd_driver_query "$sid" "$media_type" | csvtool head 2 - | csvtool drop 1 -;;
-		csv-f1)  sd_driver_query "$sid" "$media_type" | csvtool head 2 - | csvtool drop 1 - | csvtool format '%(1)\n' - ;;
+		csv-1)   sd_driver_query "$sid" "$media_type" | _sd_sparql_csv_head | csvtool drop 1 -;;
+		csv-f1)  sd_driver_query "$sid" "$media_type" | _sd_sparql_csv_head | csvtool drop 1 - | csvtool format '%(1)\n' - ;;
 		boolean) sd_driver_query "$sid" "$media_type" | xmllint --xpath "//*[local-name()='boolean']/text()" - 2>/dev/null;;
         test)    sd_driver_query "$sid" "$media_type" | \
             xmllint --xpath "((count(//*[local-name()='results']/*) + count(//*[local-name()='boolean'])) = 0) \
@@ -73,19 +115,35 @@ sd_sparql_query() {
 
 sd_sparql_graph() {
     # parse and validate inputs
-    local sid="STORE" accrual_method="POST" graph="$(sd_uuid)"
-    eval "declare $SD_DEFAULT_CONTEXT"
-    local OPTIND opt; while getopts ":a:s:D:" opt; do
+    local sid="STORE" accrual_method="POST" graph=""
+    _sd_sparql_context graph "${SD_DEFAULT_CONTEXT-}" SD_DEFAULT_CONTEXT || return 1
+    local OPTIND opt
+    while getopts ":a:s:D:" opt; do
         case "${opt}" in
             a) accrual_method="${OPTARG}" ;;
             s) sid="${OPTARG}" ;;
-            D) eval "declare $OPTARG" ;;
-			*) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
+            D) _sd_sparql_context graph "$OPTARG" -D || return 1 ;;
+            *) sd_log -p ERROR "Invalid option: -$OPTARG ." ; return 1 ;;
         esac
-    done; shift $((OPTIND-1))
-    if [[ -n "$1" ]]; then graph="$1"; fi
+    done
+    shift "$((OPTIND - 1))"
+    if (( $# > 1 )); then
+        sd_log -p ERROR "Unexpected argument. Usage: sd sparql graph [-a METHOD] [-s NAME] [-D CONTEXT] [GRAPH]"
+        return 1
+    fi
+    if [[ -n "${1-}" ]]; then graph="$1"; fi
+    if [[ -z "$graph" ]]; then
+        if ! graph="$(sd_uuid)"; then
+            sd_log -p ERROR "unable to generate a graph identifier"
+            return 1
+        fi
+    fi
+    if [[ -z "$graph" ]]; then
+        sd_log -p ERROR "unable to generate a graph identifier"
+        return 1
+    fi
 
-    sd_driver_load "$sid" "$accrual_method" "$graph" 
+    sd_driver_load "$sid" "$accrual_method" "$graph"
 }
 
 

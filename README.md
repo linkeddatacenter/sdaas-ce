@@ -19,6 +19,12 @@ docker compose down
 ## Installation & usage
 See the [documentation](https://linkeddata.center/sdaas) for more info.
 
+The standard SDaaS CE image includes Python (`python`, `python3`, `pip`,
+`pip3`) and [uv](https://docs.astral.sh/uv/) on the default `PATH` for running
+scripts, managing dependencies, and creating isolated Python environments. See
+the [development guide](docs/development/DEVELOPMENT.md#python-and-uv) for
+usage examples.
+
 
 ## Start test environment
 
@@ -31,6 +37,10 @@ By default, test scripts expect blazegraph endpoint at http://kb:8080/sdaas.
 docker network create myvpn
 docker run --network myvpn --name kb -d linkeddatacenter/sdaas-rdfstore
 ```
+
+You can also use alternative graph stores, such as QLever. See
+[Alternate SPARQL endpoints](docs/development/DEVELOPMENT.md#alternate-sparql-endpoints)
+for setup instructions and compatibility notes.
 
 **build and run local image:**
 
@@ -81,18 +91,31 @@ To push a new docker image to docker hub:
 # docker login
 # docker buildx create --name multi-arch-builder
 
-NAME="linkeddatacenter/sdaas-ce" VERSION="4.2.2"
+NAME="linkeddatacenter/sdaas-ce" VERSION="4.3.0"
 docker buildx build --builder multi-arch-builder  --platform linux/arm64,linux/amd64 --build-arg MODE=prod --push -t "$NAME:${VERSION//+/_}" .
 ```
 
 To compile images with docker cloud network use `--builder cloud-linkeddatacenter-sdaas` ( create the driver with `docker buildx create --driver cloud linkeddatacenter/sdaas` )
+
+# Realase stream names
+We plan to named most important releases (not all) using pre-socratic philosofer list:
+- [x] Talete
+- [x] Anassimandro
+- [x] Pitagora
+- [x] Eraclito (current release stream)
+- [ ] Parmenide
+- [ ] Anassagora
+- [ ] Empedocle
+- [ ] Zenone
+- [ ] Democrito
+
+
 
 
 ## Credits and license
 
 The sdaas community edition platform is derived from [LinkedData.Center SDaas Product](https://en.linkeddata.center/p/sdaas) and licensed with MIT by LinkedData.Center.
 
-Copyright (C) 2018-2024 LinkedData.Center SRL
- - All Rights Reserved
+Copyright (C) 2018-2024 LinkedData.Center SRL - All Rights Reserved
 Permission to copy and modify is granted under the [MIT license](LICENSE)
 

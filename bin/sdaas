@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
-# Copyright (C) 2023 LinkedData.Center - All Rights Reserved
+##
+# Copyright (C) 2019-2027 LinkedData.Center srl (https://LinkedData.Center/)
+# See the LICENSE file in the project root directory for licensing terms.
+###
 
-exec bash --init-file $SDAAS_INSTALL_DIR/core "$@"
+if [[ $# -gt 0 && $1 != -* ]]; then
+	# The script path becomes $0; the remaining arguments stay in $@.
+	exec bash -c '
+		source "$SDAAS_INSTALL_DIR/core" NO_SPLASH || exit
+		source "$0" "$@"
+	' "$@"
+fi
+exec bash --init-file "$SDAAS_INSTALL_DIR/core" "$@"
