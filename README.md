@@ -84,18 +84,36 @@ docker network rm myvpn
 
 
 
-## Push to docker hub
+## Publish to Docker Hub
 
-To push a new docker image to docker hub:
+The [Docker publish workflow](.github/workflows/docker-publish.yml) builds and publishes the production image when a SemVer version tag matching `SDAAS_VERSION` in the [Dockerfile](Dockerfile) is pushed. It creates one multi-architecture manifest for `linux/amd64` (Intel/AMD Linux and Intel Macs) and `linux/arm64` (Apple Silicon and ARM64 Linux).
+
+The exact version is published as the image tag, with `+` in SemVer build metadata replaced by `_`. Stable releases also update `latest`; prereleases do not.
+
+Configure these repository secrets under **Settings > Secrets and variables > Actions** before publishing:
+
+- `DOCKERHUB_USERNAME`: the Docker Hub account username
+- `DOCKERHUB_TOKEN`: a Docker Hub access token allowed to push to `linkeddatacenter/sdaas-ce`
+
+To publish a release, update the version, commit the change, and push a matching tag:
+
+```
+git tag <version>
+git push origin <version>
+```
+
+To build and push manually:
 ```
 # docker login
-# docker buildx create --name multi-arch-builder
+# docker buildx create --name multi-arch-builder --use   # create once
 
 NAME="linkeddatacenter/sdaas-ce" VERSION="4.3.0"
-docker buildx build --builder multi-arch-builder  --platform linux/arm64,linux/amd64 --build-arg MODE=prod --push -t "$NAME:${VERSION//+/_}" .
+docker buildx build --builder multi-arch-builder --platform linux/amd64,linux/arm64 --build-arg MODE=prod --push -t "$NAME:${VERSION//+/_}" .
 ```
 
-To compile images with docker cloud network use `--builder cloud-linkeddatacenter-sdaas` ( create the driver with `docker buildx create --driver cloud linkeddatacenter/sdaas` )
+On Linux hosts, the manual cross-platform build requires ARM64 emulation (for example QEMU/binfmt); Docker Desktop provides it on macOS and Windows.
+
+To compile images with Docker Cloud, use `--builder cloud-linkeddatacenter-sdaas` (create the driver with `docker buildx create --driver cloud linkeddatacenter/sdaas`).
 
 # Realase stream names
 We plan to named most important releases (not all) using pre-socratic philosofer list:
